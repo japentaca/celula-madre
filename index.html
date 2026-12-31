@@ -144,6 +144,14 @@
         <span class="dialog-val"></span>
       </div>
       <div class="dialog-row">
+        <label title="Cómo se compone la célula madre (se aplica al generar). Temática: un motivo corto que se enuncia, se repite variado y cierra en reposo, con casi todo grados conjuntos y un único punto alto; el contorno guía la altura de cada nota. Libre: ritmo y contorno se sortean por separado, con líneas más angulosas e imprevisibles">Melodía</label>
+        <select id="select-melody">
+          <option value="thematic" selected>Temática</option>
+          <option value="free">Libre</option>
+        </select>
+        <span class="dialog-val"></span>
+      </div>
+      <div class="dialog-row">
         <label title="Cómo cambia de tonalidad la pieza entre secciones (se aplica al generar). Real: la escala se transporta de verdad a la tónica de cada sección, con destinos vecinos (dominante, subdominante, relativo, homónimo) preparados por un acorde pivote y la dominante de la nueva tonalidad. Suave: cada nota se calcula en la tonalidad base y solo se alteran ±1 semitono las ajenas a la nueva armadura. Ninguna: toda la pieza en la tonalidad base. Aleatoria: se sortea en cada pieza">Modulación</label>
         <select id="select-modulation">
           <option value="real" selected>Real</option>
@@ -337,6 +345,22 @@
           escala (no semitonos: un entero de −7 a 7 alrededor de la tónica), su
           <b>velocity</b> y su <b>sustain</b> (qué fracción del hueco hasta la
           siguiente nota sostiene).</p>
+          <p>Con <b>Melodía: temática</b> (lo normal) la célula es una pequeña
+          frase:</p>
+          <ul>
+            <li><b>Idea.</b> Un motivo de 2 a 6 notas con ritmo propio.</li>
+            <li><b>Repetición variada.</b> El motivo vuelve con el mismo ritmo (o
+            casi): en secuencia a otra altura, con la cola cambiada, literal o en
+            espejo. Según el esquema sorteado hay también un contraste o fragmentos
+            del motivo.</li>
+            <li><b>Cierre.</b> Una nota larga en un grado de reposo (1.º, 3.º o 5.º);
+            a veces queda abierta.</li>
+            <li><b>Conducción.</b> Mayoría de grados conjuntos, saltos compensados
+            en sentido contrario y un único punto alto, más a menudo en la segunda
+            mitad.</li>
+          </ul>
+          <p>Con <b>Melodía: libre</b>, ritmo y alturas se sortean por separado, sin
+          motivo interno: la línea es más angulosa e imprevisible. En ambas:</p>
           <ul>
             <li><b>Ritmo por valores de nota.</b> En lugar de echar una moneda en cada
             paso, cada ataque o silencio ocupa un valor entero (1, 2, 3, 4, 6 u 8
@@ -360,8 +384,10 @@
           <h3>Contornos melódicos</h3>
           <p>Las alturas siguen un <b>contorno</b>: un algoritmo que dibuja una
           curva continua, que luego se ajusta a grados enteros en un ámbito de 9 a
-          14 grados. El selector «Contorno» de Generación limita cuáles entran en
-          el sorteo.</p>
+          14 grados. En la melodía temática la curva fija la altura a la que apunta
+          cada nota que suena, y el motivo dibuja la superficie; en la libre, cada
+          paso toma directamente el valor de la curva. El selector «Contorno» de
+          Generación limita cuáles entran en el sorteo.</p>
           <dl class="guide-defs">
             <dt>Paseo</dt><dd>grados conjuntos con saltos ocasionales; rebota en los bordes.</dd>
             <dt>Arco</dt><dd>sube a un clímax desplazado y desciende (o el valle inverso).</dd>
@@ -391,8 +417,19 @@
         <section id="g-var">
           <h3>Variaciones (motivos)</h3>
           <p>Los <b>motivos</b> son la célula madre (motivo 1) y varias variaciones
-          — al menos tantas como pistas. Cada variación aplica una o dos
-          operaciones clásicas sobre la madre:</p>
+          — al menos tantas como pistas. Cada motivo tiene su color en el piano
+          roll. Con melodía <b>temática</b>, toda variación conserva el ritmo o el
+          dibujo de intervalos de la madre, para que se la reconozca, y se ordenan
+          de cercanas a lejanas:</p>
+          <dl class="guide-defs">
+            <dt>Cercanas</dt><dd>la melodía a otra altura, con adornos, reducida a su esqueleto, con otra cadencia, o en canon: entra desplazada por tiempos enteros, a la misma altura o a otra.</dd>
+            <dt>Medias</dt><dd>en espejo (también en canon), con el mismo ritmo y otro contorno, o con las mismas alturas y los valores en otro orden.</dd>
+            <dt>Lejanas</dt><dd>al revés, en espejo y con otro ritmo, con el motivo al doble de duración, o desarrollando solo su cabeza en secuencia.</dd>
+          </dl>
+          <p>Se combinan las que guardan el ritmo con las que lo mueven, para que
+          las pistas no ataquen siempre a la vez.</p>
+          <p>Con melodía <b>libre</b>, cada variación aplica una o dos operaciones
+          al azar:</p>
           <dl class="guide-defs">
             <dt>Inversión</dt><dd>espejo de las alturas: lo que subía, baja.</dd>
             <dt>Retrógrado</dt><dd>la célula leída al revés.</dd>
@@ -401,10 +438,9 @@
             <dt>Subsecuencia</dt><dd>una mitad de la célula, repetida dos veces.</dd>
           </dl>
           <p>Además, con probabilidad 0.4, la variación <b>redibuja sus alturas</b>
-          con otro contorno, conservando ritmo, dinámica y articulación: sigue
-          emparentada con la madre pero canta otra línea. Al final una máscara
-          retoca algunos pasos al azar (altura ±2, dinámica, a veces nota↔silencio).
-          Cada motivo tiene su color en el piano roll.</p>
+          con otro contorno, conservando ritmo, dinámica y articulación. Al final
+          una máscara retoca algunos pasos al azar (altura ±2, dinámica, a veces
+          nota↔silencio).</p>
         </section>
 
         <section id="g-form">
@@ -437,7 +473,9 @@
             <dt>Brillante</dt><dd>una octava arriba, todas las pistas y forte.</dd>
           </dl>
           <p>Fuera de la exposición la madre pasa a segundo plano y cada letra
-          prefiere un par de variaciones propias; también cambia qué pistas tocan
+          prefiere un par de variaciones propias. Con melodía temática, la
+          exposición se queda cerca de la madre y las variaciones lejanas se
+          reservan para la letra del clímax. También cambia qué pistas tocan
           (primero las que callaban en la exposición). Toda la pieza va hacia un
           único sentido de registro, para que dos secciones nunca disten dos
           octavas.</p>
@@ -493,7 +531,7 @@
           <h3>Recapitulación</h3>
           <p>En la <b>vuelta de A</b> (o, si la forma no vuelve a A, en la última
           sección) una pista vuelve <b>literalmente</b> a la célula madre (o, menos
-          a menudo, a una variación) durante toda la sección, y las demás callan
+          a menudo, a una variación, nunca de las lejanas) durante toda la sección, y las demás callan
           donde coincidirían con ella. Es el momento de reconocimiento de la pieza,
           preparado por la retransición; se marca en <span class="guide-amber">ámbar</span>
           en la barra de secciones y en las vistas, y los pases la respetan.</p>
@@ -695,7 +733,7 @@
           <h3>Lo que controlas</h3>
           <ul>
             <li><b>Generación:</b> pistas, duración y tempo (fijos o al azar dentro de
-            un rango), contornos permitidos, forma, modulación, acordes tenidos, percusión, escala
+            un rango), contornos permitidos, forma, melodía, modulación, acordes tenidos, percusión, escala
             y tonalidad.</li>
             <li><b>Escala y tonalidad en vivo:</b> como la pieza guarda grados y no
             notas, cambiarlas re-afina la pieza en curso sin recomponerla — también

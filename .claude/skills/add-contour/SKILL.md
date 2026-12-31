@@ -6,10 +6,17 @@ description: Añadir un nuevo algoritmo de contorno melódico orgánico al gener
 # Añadir un algoritmo de contorno
 
 Los contornos viven en el objeto `CONTOURS` de `js/generator.js`. Cada pieza
-sortea uno para dibujar la curva de alturas de la célula madre, y cada variación
-puede (prob. 0.4, `recontour`) redibujar las suyas con otro algoritmo distinto.
+sortea uno para dibujar la curva de alturas de la célula madre, y alguna
+variación puede redibujar las suyas con otro algoritmo distinto (`recontour`,
+`recontourTheme`).
 El nombre queda en `cell.contour` / `piece.contour` y se registra en consola al
 generar (con los contornos extra de las variaciones entre paréntesis).
+
+Con melodía temática (por defecto) la curva no se oye paso a paso: se lee sobre
+lo que ocupa cada nota que suena y da la altura a la que apunta, mientras el
+motivo dibuja la superficie. Se perciben sus tendencias (arcos, derivas,
+mesetas), no una oscilación más rápida que ~2–4 pasos. Con melodía libre
+cada paso toma el valor de la curva.
 
 ## Contrato de un contorno
 

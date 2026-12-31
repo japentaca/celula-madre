@@ -35,6 +35,19 @@ const FormPlan = (() => {
   const MOTHER_WEIGHT_CONTRAST = 0.25;
   const FAVORITE_WEIGHT = 3;
   const FAVORITES_PER_LETTER = 2;
+  // Con la lejanía de cada motivo a la vista (madre temática, cell.distance:
+  // 0 madre … 3 lejana), peso de partida según el papel de la letra. Las
+  // lejanas se reservan a la del clímax: fuera de ella pesan casi nada, pero
+  // no cero, para que con muchas pistas una no calle por falta de motivo libre
+  const FAR_DISTANCE = 3;
+  const RESERVED_WEIGHT = 0.04;
+  const DISTANCE_WEIGHTS = {
+    exposition: [MOTHER_WEIGHT_EXPOSITION, 1.6, 0.8, RESERVED_WEIGHT],
+    only: [MOTHER_WEIGHT_EXPOSITION, 1.6, 0.8, 0.8],
+    contrast: [MOTHER_WEIGHT_CONTRAST, 1, 1, RESERVED_WEIGHT],
+    climax: [MOTHER_WEIGHT_CONTRAST, 0.5, 1, 1]
+  };
+  const FAR_FAVORITE_WEIGHT = 5;
 
   // Clímax: posición objetivo (fracción de la pieza) sorteada en este rango;
   // dentro de su sección queda entre el 30 % y el 90 %
@@ -58,15 +71,6 @@ const FormPlan = (() => {
   // Rampa de la retransición: crescendo hacia la vuelta o diminuendo
   const RETRANS_RAMP = { crescendo: [0.9, 1.12], diminuendo: [1.05, 0.82] };
 
-  function shuffle(arr) {
-    const a = arr.slice();
-    for (let i = a.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [a[i], a[j]] = [a[j], a[i]];
-    }
-    return a;
-  }
-
   // Vuelta final de A: última aparición de la primera letra precedida de otra
   // letra (A-B-A → 2, A-B-C-A-B → 3); -1 si la forma no la tiene (A-A-B-B)
   function returnIndex(formParts) {
@@ -81,30 +85,39 @@ const FormPlan = (() => {
   // prefieren las que callaban en la exposición (otro color) y completan al
   // azar
   function pickTracks(numTracks, k, exposition) {
-    const order = shuffle([...Array(numTracks).keys()]);
+    const order = Generator.shuffle([...Array(numTracks).keys()]);
     if (exposition) order.sort((a, b) => exposition.includes(a) - exposition.includes(b));
     return order.slice(0, k).sort((a, b) => a - b);
+  }
+
+  // Preferencia de motivos de una letra. role: 'exposition' ('only' si
+  // la forma no tiene otra letra: el clímax cae en ella y no hay para quién
+  // reservar), 'contrast' o 'climax' (la letra de la sección del clímax). Sin lejanías (madre libre)
+  // la del clímax es una letra de contraste más y todas las variaciones pesan
+  // igual
+  function weighMotifs(motifCount, distances, role, takenFavorites) {
+    const exposes = role === 'exposition' || role === 'only';
+    const weights = distances ? distances.map(d => DISTANCE_WEIGHTS[role][d]) : new Array(motifCount).fill(1);
+    weights[0] = exposes ? MOTHER_WEIGHT_EXPOSITION : MOTHER_WEIGHT_CONTRAST;
+    if (exposes) return weights;
+    // favoritas distintas de las de otras letras mientras queden
+    const pool = Generator.shuffle([...Array(motifCount).keys()].slice(1));
+    pool.sort((a, b) => takenFavorites.has(a) - takenFavorites.has(b));
+    const isFar = m => !!distances && distances[m] === FAR_DISTANCE;
+    if (distances) pool.sort((a, b) => (role === 'climax' ? isFar(b) - isFar(a) : isFar(a) - isFar(b)));
+    for (const m of pool.slice(0, FAVORITES_PER_LETTER)) {
+      weights[m] = isFar(m) ? FAR_FAVORITE_WEIGHT : FAVORITE_WEIGHT;
+      takenFavorites.add(m);
+    }
+    return weights;
   }
 
   // registerDir: sentido de registro de la pieza (+1 o -1). Las letras
   // cuyo arquetipo prefiere el otro sentido se quedan en el registro de la
   // exposición, para que dos secciones nunca disten dos octavas
-  function makeCharacter(letter, archetypeId, numTracks, motifCount, exposition, takenFavorites, registerDir) {
+  function makeCharacter(letter, archetypeId, numTracks, motifWeights, exposition, registerDir) {
     const arch = ARCHETYPES[archetypeId];
     const density = DENSITIES[arch.density];
-    const weights = new Array(motifCount).fill(1);
-    if (!exposition) {
-      weights[0] = MOTHER_WEIGHT_EXPOSITION;
-    } else {
-      weights[0] = MOTHER_WEIGHT_CONTRAST;
-      // favoritas distintas de las de otras letras mientras queden
-      const pool = shuffle([...Array(motifCount).keys()].slice(1));
-      pool.sort((a, b) => takenFavorites.has(a) - takenFavorites.has(b));
-      for (const m of pool.slice(0, FAVORITES_PER_LETTER)) {
-        weights[m] = FAVORITE_WEIGHT;
-        takenFavorites.add(m);
-      }
-    }
     return {
       letter,
       archetype: archetypeId,
@@ -115,7 +128,7 @@ const FormPlan = (() => {
       budget: density.budget,
       level: arch.level,
       tracks: pickTracks(numTracks, density.tracks(numTracks), exposition && exposition.tracks),
-      motifWeights: weights
+      motifWeights
     };
   }
 
@@ -158,7 +171,8 @@ const FormPlan = (() => {
   }
 
   // sections: [{ label, totalRepeats, startStep, lengthSteps }] (posiciones ya
-  // fijadas); opts: { cellLength, numTracks, motifCount }
+  // fijadas); opts: { cellLength, numTracks, motifCount, motifDistances? }
+  // (lejanía de cada motivo respecto a la madre, o null)
   // Anota en cada sección `character` (compartido por letra, invariante 7),
   // `phrases`, `intensity` (media del perfil), `climax` (bool) y, en la que
   // precede a la vuelta, `retransition`. Devuelve el plan:
@@ -167,7 +181,7 @@ const FormPlan = (() => {
   // recapIndex: la vuelta de A o, si la forma no la tiene, la última sección.
   // tonalEnd: desde ahí la pieza está en la tonalidad base (planTonality)
   function plan(sections, opts) {
-    const { cellLength, numTracks, motifCount } = opts;
+    const { cellLength, numTracks, motifCount, motifDistances } = opts;
     const S = sections.length;
     const last = sections[S - 1];
     const totalSteps = last.startStep + last.lengthSteps;
@@ -186,13 +200,13 @@ const FormPlan = (() => {
     const letters = [...new Set(formParts)];
     const climaxLetter = sections[climaxSection].label;
     const ids = Object.keys(ARCHETYPES).filter(id => id !== 'exposition');
-    const intense = shuffle(ids.filter(id => ARCHETYPES[id].intense));
+    const intense = Generator.shuffle(ids.filter(id => ARCHETYPES[id].intense));
     const archetypeOf = { [letters[0]]: 'exposition' };
     if (climaxLetter !== letters[0]) archetypeOf[climaxLetter] = intense.shift();
-    let rest = shuffle(ids.filter(id => !ARCHETYPES[id].intense)).concat(intense);
+    let rest = Generator.shuffle(ids.filter(id => !ARCHETYPES[id].intense)).concat(intense);
     for (const letter of letters.slice(1)) {
       if (archetypeOf[letter]) continue;
-      if (!rest.length) rest = shuffle(ids.filter(id => !ARCHETYPES[id].intense));
+      if (!rest.length) rest = Generator.shuffle(ids.filter(id => !ARCHETYPES[id].intense));
       archetypeOf[letter] = rest.shift();
     }
     if (climaxLetter !== letters[0]) {
@@ -207,10 +221,12 @@ const FormPlan = (() => {
     const characters = {};
     const takenFavorites = new Set();
     const registerDir = Math.random() < 0.5 ? 1 : -1;
-    characters[letters[0]] = makeCharacter(letters[0], 'exposition', numTracks, motifCount, null, takenFavorites, registerDir);
-    for (const letter of letters.slice(1)) {
-      characters[letter] = makeCharacter(letter, archetypeOf[letter], numTracks, motifCount, characters[letters[0]], takenFavorites, registerDir);
-    }
+    letters.forEach((letter, i) => {
+      const isClimax = letter === climaxLetter;
+      const role = i === 0 ? (isClimax ? 'only' : 'exposition') : isClimax ? 'climax' : 'contrast';
+      const weights = weighMotifs(motifCount, motifDistances, role, takenFavorites);
+      characters[letter] = makeCharacter(letter, archetypeOf[letter], numTracks, weights, characters[letters[0]], registerDir);
+    });
 
     // Frases: largo y patrón de cadencias internas por letra
     const phrasePlan = {};
@@ -311,5 +327,5 @@ const FormPlan = (() => {
     return section.phrases.find(p => s >= p.startStep && s < p.startStep + p.lengthSteps) || null;
   }
 
-  return { plan, returnIndex, intensityAt, budgetAt, levelAt, phraseArc, phraseAt, ARCHETYPES, DENSITIES };
+  return { plan, returnIndex, intensityAt, budgetAt, levelAt, phraseArc, phraseAt, ARCHETYPES, DENSITIES, FAR_DISTANCE, RESERVED_WEIGHT };
 })();

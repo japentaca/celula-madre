@@ -63,7 +63,9 @@ const Composer = (() => {
   // mínimo lo tiene, silencio: nunca se duplica un motivo entre pistas
   // next (opcional) es el motivo del bloque que ya sigue al tramo, para no repetirlo.
   // weights (opcional): preferencia de motivos del carácter de la letra
-  // (FormPlan): la madre domina en la exposición, las variaciones en el resto
+  // (FormPlan): la madre domina en la exposición, las variaciones en el resto.
+  // Si solo quedan libres motivos reservados al clímax, el tramo también se
+  // parte: uno reservado solo entra donde sin él habría silencio
   function fillSpan(slotStart, size, prev, motifCount, slotUsage, next = -1, weights = null) {
     const used = new Set();
     for (let i = 0; i < size; i++) {
@@ -73,7 +75,8 @@ const Composer = (() => {
     for (let m = 0; m < motifCount; m++) {
       if (m !== prev && m !== next && !used.has(m)) candidates.push(m);
     }
-    if (candidates.length) {
+    const onlyReserved = weights !== null && candidates.every(m => weights[m] <= FormPlan.RESERVED_WEIGHT);
+    if (candidates.length && !(onlyReserved && size > 1)) {
       const w = m => (weights ? weights[m] : 1);
       let roll = Math.random() * candidates.reduce((a, m) => a + w(m), 0);
       let motifIndex = candidates[candidates.length - 1];
@@ -498,7 +501,8 @@ const Composer = (() => {
     // Plan formal (FormPlan): carácter de cada letra (registro, densidad,
     // orquestación, nivel, motivos), frases, clímax, vuelta de A y su
     // retransición, y el perfil de intensidad que leen los pases
-    const form = FormPlan.plan(sections, { cellLength, numTracks, motifCount: motifs.length });
+    const motifDistances = motifs.every(m => m.distance !== undefined) ? motifs.map(m => m.distance) : null;
+    const form = FormPlan.plan(sections, { cellLength, numTracks, motifCount: motifs.length, motifDistances });
 
     // Cada letra de la forma comparte spec: "A" suena igual cada vez que aparece
     const specByLetter = {};
@@ -513,13 +517,13 @@ const Composer = (() => {
     // la última sección: form.recapIndex) una pista vuelve a la célula
     // original (o a una variación) durante toda la sección; las demás siguen
     // sus bloques normales pero callan donde coincidirían con el motivo
-    // recapitulado. En la vuelta de A pesa más la madre
+    // recapitulado. En la vuelta de A pesa más la madre, y una variación
+    // lejana no vale: pasado el clímax se vuelve a casa
     if (form.recapIndex > 0) {
       const recapIdx = form.recapIndex;
       const motherChance = form.returnIndex === recapIdx ? 0.7 : 0.5;
-      const recapMotif = Math.random() < motherChance || motifs.length === 1
-        ? 0
-        : 1 + Math.floor(Math.random() * (motifs.length - 1));
+      const homely = motifs.map((_, m) => m).filter(m => m > 0 && !(motifDistances && motifDistances[m] === FormPlan.FAR_DISTANCE));
+      const recapMotif = Math.random() < motherChance || !homely.length ? 0 : Generator.pickRandom(homely);
       const base = sections[recapIdx];
       // sorteada entre las pistas con material (no siempre la primera)
       const candidates = [];

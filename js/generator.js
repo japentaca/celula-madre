@@ -25,6 +25,15 @@ const Generator = (() => {
     return arr[Math.floor(Math.random() * arr.length)];
   }
 
+  function shuffle(arr) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
   // Sustain: fracción del hueco hasta la siguiente nota que la nota sostiene
   // (1 = legato pleno). Continuo en [0.25, 1]
   function clampSustain(v) {
@@ -1202,10 +1211,12 @@ const Generator = (() => {
   const MIN_CELL_DENSITY = 0.15;
   const DENSITY_ATTEMPTS = 20;
 
+  const minNotes = length => Math.max(MIN_CELL_NOTES, Math.ceil(length * MIN_CELL_DENSITY));
+
   function hasEnoughNotes(cell) {
     let count = 0;
     for (const s of cell) if (s.note) count++;
-    return count >= Math.max(MIN_CELL_NOTES, Math.ceil(cell.length * MIN_CELL_DENSITY));
+    return count >= minNotes(cell.length);
   }
 
   // Sortea con make() hasta cumplir la densidad mínima; si se agotan los
@@ -1227,38 +1238,63 @@ const Generator = (() => {
   // El grado se convierte a MIDI recién en degreeToMidi().
   // Las alturas siguen un contorno orgánico (al azar dentro de contourChoice,
   // ver resolveContourPool); la densidad y la dinámica respiran con una onda
-  // lenta de fraseo.
-  function generateMotherCell(length, contourChoice) {
-    return withEnoughNotes(() => buildMotherCell(length, contourChoice));
+  // lenta de fraseo. melody ∈ MELODIES: 'thematic' (motivo, repetición variada
+  // y cierre) o 'free' (ritmo y curva sorteados por separado). Queda en
+  // cell.melody.
+  function generateMotherCell(length, contourChoice, melody) {
+    const mode = MELODIES.includes(melody) ? melody : MELODIES[0];
+    const build = mode === 'free' ? buildFreeCell : buildThematicCell;
+    const cell = withEnoughNotes(() => build(length || pickRandom(CELL_LENGTHS), contourChoice));
+    cell.melody = mode;
+    return cell;
   }
 
-  function buildMotherCell(length, contourChoice) {
-    const actualLength = length || pickRandom(CELL_LENGTHS);
-    const name = pickRandom(resolveContourPool(contourChoice));
-    const degrees = normalizeContour(CONTOURS[name](actualLength));
+  // Ondas lentas de la célula: la de fraseo (breath) y la de articulación
+  function drawPhrasingWaves() {
+    return {
+      breathCycles: pickRandom([1, 2, 3]),
+      breathPhase: Math.random() * Math.PI * 2,
+      // La articulación también respira: una onda lenta propia (desfasada de la
+      // de fraseo) alterna tramos cantados y tramos picados, en vez de sortear
+      // el sustain nota a nota — así el legato dibuja frases y no ruido
+      legatoCycles: pickRandom([1, 2, 3]),
+      legatoPhase: Math.random() * Math.PI * 2,
+      // El piso (tramos picados) no baja de ~0.4: más corto y la célula entera
+      // sonaba a staccato
+      legatoBase: 0.4 + Math.random() * 0.3
+    };
+  }
 
-    const breathCycles = pickRandom([1, 2, 3]);
-    const breathPhase = Math.random() * Math.PI * 2;
-    // La articulación también respira: una onda lenta propia (desfasada de la
-    // de fraseo) alterna tramos cantados y tramos picados, en vez de sortear
-    // el sustain nota a nota — así el legato dibuja frases y no ruido
-    const legatoCycles = pickRandom([1, 2, 3]);
-    const legatoPhase = Math.random() * Math.PI * 2;
-    // El piso (tramos picados) no baja de ~0.4: más corto y la célula entera
-    // sonaba a staccato
-    const legatoBase = 0.4 + Math.random() * 0.3;
+  // t: posición en la célula, 0..1
+  function breathAt(waves, t) {
+    return 0.5 + 0.5 * Math.sin(waves.breathPhase + t * Math.PI * 2 * waves.breathCycles);
+  }
+
+  function stepVelocity(waves, i, length, degree) {
+    // Acento métrico leve: tiempo (paso múltiplo de 4) y, más, cabeza de compás
+    const accent = i % 16 === 0 ? 0.1 : i % 4 === 0 ? 0.06 : 0;
+    const velocity = 0.45 + 0.25 * breathAt(waves, i / length) + 0.1 * (degree / 7) + accent + (Math.random() - 0.5) * 0.2;
+    return Math.max(0.15, Math.min(1, velocity));
+  }
+
+  function stepSustain(waves, t) {
+    const legato = 0.5 + 0.5 * Math.sin(waves.legatoPhase + t * Math.PI * 2 * waves.legatoCycles);
+    return clampSustain(waves.legatoBase + 0.7 * legato + (Math.random() - 0.5) * 0.2);
+  }
+
+  function buildFreeCell(length, contourChoice) {
+    const name = pickRandom(resolveContourPool(contourChoice));
+    const degrees = normalizeContour(CONTOURS[name](length));
+    const waves = drawPhrasingWaves();
     // El ritmo avanza por valores de nota en vez de sortear cada paso: cada
     // ataque (o silencio) ocupa un valor rítmico entero, así los huecos varían
     // y la duración final (sustain × hueco) da notas tenidas, no solo
     // semicorcheas picadas
     const cell = [];
     let nextOnset = 0;
-    for (let i = 0; i < actualLength; i++) {
-      const breath = 0.5 + 0.5 * Math.sin(breathPhase + (i / actualLength) * Math.PI * 2 * breathCycles);
-      const legato = 0.5 + 0.5 * Math.sin(legatoPhase + (i / actualLength) * Math.PI * 2 * legatoCycles);
-      // Acento métrico leve: tiempo (paso múltiplo de 4) y, más, cabeza de compás
-      const accent = i % 16 === 0 ? 0.1 : i % 4 === 0 ? 0.06 : 0;
-      const velocity = 0.45 + 0.25 * breath + 0.1 * (degrees[i] / 7) + accent + (Math.random() - 0.5) * 0.2;
+    for (let i = 0; i < length; i++) {
+      const breath = breathAt(waves, i / length);
+      const velocity = stepVelocity(waves, i, length, degrees[i]);
       let note = false;
       if (i >= nextOnset) {
         note = Math.random() < 0.65 + 0.32 * breath;
@@ -1267,11 +1303,359 @@ const Generator = (() => {
       cell.push({
         note,
         degree: degrees[i],
-        velocity: Math.max(0.15, Math.min(1, velocity)),
-        sustain: clampSustain(legatoBase + 0.7 * legato + (Math.random() - 0.5) * 0.2)
+        velocity,
+        sustain: stepSustain(waves, i / length)
       });
     }
     cell.contour = name;
+    return cell;
+  }
+
+  // --- Célula temática ---
+  // La célula madre como frase: un motivo corto con ritmo propio (idea), sus
+  // repeticiones variadas, a veces un contraste o fragmentos del motivo, y un
+  // cierre en reposo. El contorno da la altura a la que apunta cada nota que
+  // suena; `conductLine` la concilia con el motivo y la conducción melódica
+
+  const MELODIES = ['thematic', 'free'];
+
+  // Esquemas por largo: [segmentos, peso]. Cada segmento es letra + pasos:
+  // a idea, r repetición variada, b contraste, f fragmentos de la cabeza del
+  // motivo, c cierre libre, k cierre que arranca con la cabeza del motivo
+  const THEME_SCHEMES = {
+    16: [['a8 k8', 3], ['a4 r4 c8', 2], ['a4 r4 k8', 1], ['a6 r6 c4', 1.2], ['a4 b4 r4 c4', 1]],
+    32: [['a16 k16', 2.5], ['a8 b8 r8 c8', 2], ['a8 r8 c16', 1.5], ['a8 r8 b8 c8', 1.5],
+      ['a8 b8 r8 k8', 1], ['a8 r8 r8 c8', 1], ['a8 r8 f8 c8', 1], ['a12 r12 c8', 1]],
+    64: [['a16 b16 r16 c16', 2], ['a16 r16 b16 c16', 1.5], ['a16 r16 b16 k16', 1.5], ['a16 r16 f16 c16', 1.5],
+      ['a8 r8 b16 r8 r8 c16', 1.2], ['a16 b16 r16 k16', 1], ['a16 r16 r16 c16', 1], ['a12 r12 b8 r12 r12 c8', 0.7]]
+  };
+  const SEGMENT_ROLES = { a: 'idea', r: 'repeat', b: 'contrast', f: 'fragment', c: 'cadence', k: 'cadence' };
+
+  // Notas del motivo [mín, máx] según su largo en pasos
+  const MOTIF_NOTES = { 4: [2, 3], 6: [2, 4], 8: [3, 4], 12: [3, 5], 16: [4, 6] };
+  // En una célula de 16 pasos la mitad es el motivo entero: le bastan dos notas
+  const SHORT_CELL_MOTIF_NOTES = [2, 4];
+
+  // Cómo vuelve el motivo: en secuencia (transporte), con la cola cambiada,
+  // a su altura o en espejo
+  const REPEAT_KINDS = [['sequence', 4], ['tail', 3.5], ['literal', 1.5], ['mirror', 1]];
+  // Retoque del ritmo en una repetición: una nota de más o la última de menos
+  const RHYTHM_TOUCH_CHANCE = 0.25;
+
+  const FINAL_DEGREES = [[0, 3], [2, 2], [4, 1.5]];
+  const OPEN_FINALS = [[1, 2], [-1, 1], [-3, 1], [3, 1], [6, 0.5]];
+  const OPEN_CHANCE = 0.15;
+  const LEAP_CHANCE = 0.35;
+  // La última nota de la célula se sostiene al menos esto
+  const CLOSE_SUSTAIN = 0.75;
+
+  function pickWeighted(items) {
+    let r = Math.random() * items.reduce((s, it) => s + it[1], 0);
+    for (const it of items) {
+      r -= it[1];
+      if (r <= 0) return it[0];
+    }
+    return items[items.length - 1][0];
+  }
+
+  // Ataques de un tramo de `length` pasos con entre lo y hi notas. Se
+  // re-sortea hasta que tenga perfil propio (al menos dos valores distintos)
+  // y la última nota deje respirar
+  function drawRhythm(length, [lo, hi], activity, pickup) {
+    let onsets = [];
+    for (let attempt = 0; attempt < 40; attempt++) {
+      onsets = [];
+      let pos = pickup && Math.random() < 0.2 ? pickRandom(length >= 12 ? [1, 2, 2, 4] : [1, 2]) : 0;
+      while (pos < length) {
+        onsets.push(pos);
+        pos += pickNoteValue(activity, pos);
+      }
+      if (onsets.length < lo || onsets.length > hi) continue;
+      const values = onsets.map((o, i) => (i + 1 < onsets.length ? onsets[i + 1] : length) - o);
+      if (length >= 8 && values[values.length - 1] < 2) continue;
+      if (values.length > 2 && new Set(values).size < 2) continue;
+      return onsets;
+    }
+    return onsets.slice(0, hi);
+  }
+
+  // Paso del último ataque del cierre: en tiempo y con al menos un tiempo de
+  // reposo, a veces anticipado
+  function pickCloseStep(length) {
+    if (length <= 4) return 0;
+    const at = length === 8 ? pickWeighted([[4, 5], [0, 0.6]]) : pickWeighted([[8, 3], [12, 3], [4, 0.5]]);
+    return at > 0 && Math.random() < 0.15 ? at - pickRandom([1, 2]) : at;
+  }
+
+  // Notas de un segmento. `ref` es la nota del motivo que imita (o undefined
+  // si va libre) y `sign` −1 en espejo
+  function segmentNotes(seg, motif, activity) {
+    const imitate = (offset, limit, sign) => motif
+      .map((at, ref) => ({ step: seg.start + offset + at, ref, sign: sign || 1 }))
+      .filter((_, i) => motif[i] < limit);
+    const free = onsets => onsets.map(at => ({ step: seg.start + at }));
+
+    if (seg.code === 'a') return imitate(0, seg.length);
+    if (seg.code === 'b') {
+      const [lo, hi] = MOTIF_NOTES[seg.length];
+      return free(drawRhythm(seg.length, [Math.max(1, lo - 1), hi], 1 - activity, true));
+    }
+    if (seg.code === 'f') {
+      const piece = seg.length / 2;
+      const notes = imitate(0, piece).concat(imitate(piece, piece));
+      if (notes.length >= 4) return notes;
+      seg.code = 'b';          // cabeza de una sola nota: no hay nada que fragmentar
+      return segmentNotes(seg, motif, activity);
+    }
+    if (seg.code === 'r') {
+      const kind = seg.kind = pickWeighted(REPEAT_KINDS);
+      const notes = imitate(0, seg.length, kind === 'mirror' ? -1 : 1);
+      if (kind === 'literal') notes.forEach(n => { n.literal = true; });
+      if (kind === 'tail') {
+        for (let k = notes.length > 4 ? 2 : 1; k > 0; k--) delete notes[notes.length - k].ref;
+      }
+      return Math.random() < RHYTHM_TOUCH_CHANCE ? touchRhythm(notes, seg) : notes;
+    }
+    const last = pickCloseStep(seg.length);
+    const lead = seg.code === 'k'
+      ? imitate(0, Math.max(1, last - 1))
+      : last ? free(drawRhythm(last, [1, Math.ceil(last / 4)], 0.4, true)) : [];
+    return lead.filter(n => n.step < seg.start + last).concat({ step: seg.start + last });
+  }
+
+  // Añade una nota de paso en el hueco interno más largo o quita la última
+  function touchRhythm(notes, seg) {
+    let at = 0;
+    for (let i = 1; i < notes.length - 1; i++) {
+      if (notes[i + 1].step - notes[i].step > notes[at + 1].step - notes[at].step) at = i;
+    }
+    const gap = notes[at + 1].step - notes[at].step;
+    if (gap >= 3 && Math.random() < 0.6) {
+      const step = notes[at].step + (gap === 3 ? 2 : gap / 2);
+      return notes.slice(0, at + 1).concat({ step }, notes.slice(at + 1));
+    }
+    return notes.length > 3 && seg.length >= 8 ? notes.slice(0, -1) : notes;
+  }
+
+  // Altura a la que apunta cada nota: la curva promediada sobre lo que la nota
+  // ocupa (a medias con su valor en el ataque, que conserva la textura del
+  // contorno). El ámbito se ajusta al número de notas — nueve grados en cinco
+  // notas serían todo saltos — y se acerca a un reposo estable al final
+  function aimAtCurve(notes, curve, finalDegree) {
+    const raw = notes.map((note, i) => {
+      const end = i + 1 < notes.length ? notes[i + 1].step : curve.length;
+      const span = curve.slice(note.step, end);
+      return (curve[note.step] + span.reduce((s, v) => s + v, 0) / span.length) / 2;
+    });
+    const lo = Math.min(...raw);
+    const hi = Math.max(...raw);
+    const zoom = Math.min(1.3, (4 + 0.45 * notes.length) / Math.max(1, hi - lo));
+    const half = (hi - lo) * zoom / 2;
+    const offset = v => (v - (lo + hi) / 2) * zoom;
+    const toFinal = finalDegree - offset(raw[raw.length - 1]);
+    const center = Math.max(half - 7, Math.min(7 - half, Math.max(-2.5, Math.min(2.5, toFinal))));
+    notes.forEach((note, i) => { note.target = center + offset(raw[i]); });
+  }
+
+  // Nota del punto alto: donde la curva culmina, con preferencia por la
+  // segunda mitad y nunca en el cierre
+  function pickPeak(notes, length) {
+    let best = 0;
+    let bestScore = -Infinity;
+    notes.slice(0, -1).forEach((note, i) => {
+      const t = note.step / length;
+      const score = note.target + (t >= 0.45 ? 2.8 : 0) + Math.random() * 1.5;
+      if (score > bestScore) { best = i; bestScore = score; }
+    });
+    return best;
+  }
+
+  const LINE_MIN = -7;
+  const LINE_SIZE = 15;
+  // Coste de cada intervalo (en grados, 0-7 y más); los de tercera y cuarta se
+  // abaratan en los contornos que ya se mueven así (arpegio, bordón)
+  const INTERVAL_COST = [0.6, 0, 0.9, 2, 3.5, 6, 8, 9, 16, 16, 16, 24, 24, 24, 24];
+  const FIDELITY = 3.5;      // por grado de desvío respecto al intervalo del motivo
+  const CURVE_PULL = 0.28;   // por grado al cuadrado respecto a la curva
+
+  // Línea de coste mínimo (Viterbi sobre las dos últimas alturas, para poder
+  // compensar los saltos). Cada nota trae `target`, `cost(grado)` propio y,
+  // si imita, su intervalo esperado `want` respecto a la nota `back` atrás
+  function conductLine(notes, leapiness) {
+    const interval = notes.map(note => INTERVAL_COST.map((c, size) => {
+      if (note.leap) return size >= 3 && size <= 5 ? 0 : 4;
+      return size === 2 || size === 3 ? c * (1 - 0.7 * leapiness) : c;
+    }));
+    const index = (p, q) => p * LINE_SIZE + q;
+    let costs = new Float64Array(LINE_SIZE * LINE_SIZE).fill(Infinity);
+    const trace = [];
+    for (let q = 0; q < LINE_SIZE; q++) costs[index(q, q)] = notes[0].cost(q + LINE_MIN);
+    for (let i = 1; i < notes.length; i++) {
+      const note = notes[i];
+      const next = new Float64Array(LINE_SIZE * LINE_SIZE).fill(Infinity);
+      const from = new Int8Array(LINE_SIZE * LINE_SIZE);
+      for (let x = 0; x < LINE_SIZE; x++) {
+        const own = note.cost(x + LINE_MIN);
+        if (own === Infinity) continue;
+        for (let q = 0; q < LINE_SIZE; q++) {
+          const move = x - q;
+          for (let p = 0; p < LINE_SIZE; p++) {
+            const before = costs[index(p, q)];
+            if (before === Infinity) continue;
+            const prev = q - p;
+            let c = before + own + interval[i][Math.abs(move)];
+            if (note.want !== undefined) c += FIDELITY * Math.abs((note.back === 2 ? x - p : move) - note.want);
+            if (Math.abs(prev) >= 3) c += Math.sign(move) === -Math.sign(prev) ? (Math.abs(move) > 2 ? 1.5 : 0) : 3;
+            else if (i > 1 && prev === 0 && move === 0) c += 2.5;
+            if (c < next[index(q, x)]) { next[index(q, x)] = c; from[index(q, x)] = p; }
+          }
+        }
+      }
+      costs = next;
+      trace.push(from);
+    }
+    let state = costs.indexOf(Math.min(...costs));
+    let p = Math.floor(state / LINE_SIZE);
+    let q = state % LINE_SIZE;
+    const line = [q];
+    for (let i = trace.length - 1; i >= 0; i--) {
+      line.unshift(p);
+      [p, q] = [trace[i][index(p, q)], p];
+    }
+    return line.map(v => v + LINE_MIN);
+  }
+
+  // Alturas de las notas: primero el motivo, con forma propia, y después la
+  // línea entera con el motivo ya fijado
+  function pitchTheme(notes, ideaCount, peak, finals, leapiness) {
+    // si la nota elegida no es la culminación de la curva, el techo queda a
+    // medio camino: exigirle la altura máxima metía un salto de octava
+    const highest = Math.max(...notes.map(n => n.target));
+    const top = Math.max(3, Math.min(7, Math.round((highest + notes[peak].target) / 2 + Math.random())));
+    notes.forEach((note, i) => {
+      const jitter = Array.from({ length: LINE_SIZE }, () => Math.random() * 0.8);
+      note.cost = d => {
+        if (i === peak ? d !== top : d >= top) return Infinity;
+        const final = i === notes.length - 1 ? finals.find(f => f[0] === d) : null;
+        if (i === notes.length - 1 && !final) return Infinity;
+        return CURVE_PULL * (d - note.target) ** 2 + jitter[d - LINE_MIN] - (final ? 0.5 * final[1] : 0);
+      };
+    });
+
+    const idea = notes.slice(0, ideaCount);
+    if (idea.length > 2 && Math.random() < LEAP_CHANCE) idea[1 + Math.floor(Math.random() * (idea.length - 1))].leap = true;
+    const shape = conductLine(idea, leapiness);
+
+    notes.forEach((note, i) => {
+      if (i < ideaCount) {
+        note.cost = d => (d === shape[i] ? 0 : Infinity);
+        return;
+      }
+      if (note.ref === undefined) return;
+      if (note.literal) {
+        const base = note.cost;
+        note.cost = d => base(d) + 3 * Math.abs(d - shape[note.ref]);
+      }
+      // las repeticiones sin nota previa del motivo (cabeza de segmento) van
+      // sin intervalo esperado: por ahí entra el transporte
+      const back = notes[i - 1].ref !== undefined ? 1 : 2;
+      const anchor = notes[i - back];
+      if (anchor && anchor.segment === note.segment && anchor.ref < note.ref) {
+        note.back = back;
+        note.want = note.sign * (shape[note.ref] - shape[anchor.ref]);
+      }
+    });
+    return { line: conductLine(notes, leapiness), shape };
+  }
+
+  // Fracción de movimientos de tercera o cuarta en la curva
+  function curveLeapiness(curve) {
+    let leaps = 0;
+    for (let i = 1; i < curve.length; i++) {
+      const d = Math.abs(curve[i] - curve[i - 1]);
+      if (d >= 2 && d <= 4) leaps++;
+    }
+    return leaps / (curve.length - 1);
+  }
+
+  // La célula lleva `plan`, su estructura (propiedad del array, no de los
+  // pasos; las operaciones que devuelven arrays nuevos la pierden):
+  //   segments: [{ start, length, role, kind?, thematic }] contiguos; `role`
+  //     idea/repeat/contrast/fragment/cadence, `kind` cómo vuelve el motivo en
+  //     un repeat, `thematic` si toma notas del motivo
+  //   motif: { length, onsets, degrees } la idea (pasos relativos a su
+  //     inicio, grados absolutos); el primer segmento la enuncia literal
+  //   peak, close: pasos del punto alto y de la última nota; open: si el
+  //     cierre queda en un grado inestable
+  function buildThematicCell(length, contourChoice) {
+    const name = pickRandom(resolveContourPool(contourChoice));
+    const curve = normalizeContour(CONTOURS[name](length));
+    const activity = 0.1 + Math.random() * (length === 16 ? 0.4 : 0.65);
+
+    let start = 0;
+    const segments = pickWeighted(THEME_SCHEMES[length]).split(' ').map(token => {
+      const seg = { start, length: parseInt(token.slice(1), 10), code: token[0] };
+      start += seg.length;
+      return seg;
+    });
+    const size = segments[0].length;
+    const onsets = drawRhythm(size, length === 16 && size === 8 ? SHORT_CELL_MOTIF_NOTES : MOTIF_NOTES[size], activity, true);
+    const notes = segments.flatMap((segment, k) =>
+      segmentNotes(segment, onsets, activity).map(note => ({ ...note, segment: k })));
+
+    const open = Math.random() < OPEN_CHANCE;
+    const finals = open ? OPEN_FINALS : FINAL_DEGREES;
+    aimAtCurve(notes, curve, pickWeighted(finals));
+    const peak = pickPeak(notes, length);
+    const { line, shape } = pitchTheme(notes, onsets.length, peak, finals, curveLeapiness(curve));
+
+    const cell = renderTheme(notes, line, length);
+    cell.contour = name;
+    cell.distance = 0;
+    cell.plan = {
+      segments: segments.map((seg, k) => ({
+        start: seg.start,
+        length: seg.length,
+        role: SEGMENT_ROLES[seg.code],
+        ...(seg.kind ? { kind: seg.kind } : {}),
+        thematic: notes.some(n => n.segment === k && n.ref !== undefined)
+      })),
+      motif: { length: size, onsets, degrees: shape },
+      peak: notes[peak].step,
+      close: notes[notes.length - 1].step,
+      open
+    };
+    return cell;
+  }
+
+  // Grado del paso i, con la nota k (o ninguna, −1) ya atacada: los pasos
+  // callados llevan el interpolado hacia la nota siguiente, así que encendidos
+  // suenan como nota de paso
+  function degreeBetween(notes, line, k, i) {
+    const from = Math.max(0, k);
+    const to = Math.min(notes.length - 1, k + 1);
+    const t = to > from ? (i - notes[from].step) / (notes[to].step - notes[from].step) : 0;
+    return Math.round(line[from] + (line[to] - line[from]) * t) || 0;
+  }
+
+  function renderTheme(notes, line, length) {
+    const waves = drawPhrasingWaves();
+    const breathes = new Set(notes.filter((n, i) => i + 1 < notes.length && notes[i + 1].segment !== n.segment).map(n => n.step));
+    const cell = [];
+    let k = -1;
+    for (let i = 0; i < length; i++) {
+      const note = k + 1 < notes.length && notes[k + 1].step === i;
+      if (note) k++;
+      const degree = degreeBetween(notes, line, k, i);
+      const sustain = stepSustain(waves, i / length);
+      cell.push({
+        note,
+        degree,
+        velocity: stepVelocity(waves, i, length, degree),
+        // el final de cada segmento respira y el del cierre se sostiene
+        sustain: breathes.has(i) ? clampSustain(sustain * 0.75) : k === notes.length - 1 ? Math.max(CLOSE_SUSTAIN, sustain) : sustain
+      });
+    }
     return cell;
   }
 
@@ -1386,9 +1770,337 @@ const Generator = (() => {
     return cell;
   }
 
-  // motifs[0] es siempre la célula madre, seguida de 2 a 4 variaciones
+  // --- Variaciones de la célula temática ---
+  // Cada operación parte de las notas que suenan en la madre y conserva su
+  // ritmo o su perfil de intervalos, nunca pierde ambos (`keepsTheme`). La
+  // célula resultante lleva `distance` (lejanía: 0 madre, 1 cercana, 2 media,
+  // 3 lejana; FormPlan reserva las lejanas al clímax) y `operation`
+
+  // Lejanía de cada variación de la pieza, por orden: pocas variaciones ya
+  // recorren los tres niveles
+  const DISTANCE_CYCLE = [1, 2, 3, 1, 2, 3, 2, 1];
+  // Parecido mínimo con la madre, en ritmo o en perfil, de toda variación
+  const THEME_MATCH = 0.62;
+  // Las operaciones que cambian el ritmo deben cambiarlo de verdad: si no, la
+  // pista ataca a la vez que la madre
+  const MOVED_RHYTHM = 0.55;
+  // Una variación no salta más que esto, o que el mayor salto de la madre
+  const MAX_VARIATION_LEAP = 4;
+  // De los intentos de una operación queda el que menos ataques comparte con
+  // los motivos ya hechos
+  const OPERATION_ATTEMPTS = 6;
+  // Con todas las variaciones al ritmo de la madre, las pistas atacarían a la
+  // vez: probabilidad, según la lejanía, de preferir una operación que mueve
+  // los ataques (`moves`) a una que conserva el ritmo
+  const MOVE_CHANCE = { 1: 0.6, 2: 0.85, 3: 0.75 };
+  const STABLE_CLASSES = FINAL_DEGREES.map(f => f[0]);
+
+  const isStable = degree => STABLE_CLASSES.includes(((degree % 7) + 7) % 7);
+  const stepsOf = notes => notes.map(n => n.step);
+  const degreesOf = notes => notes.map(n => n.degree);
+  const intervalsOf = notes => notes.slice(1).map((n, i) => n.degree - notes[i].degree);
+  const mean = values => values.reduce((s, v) => s + v, 0) / values.length;
+  const withDegrees = (notes, degrees) => notes.map((n, i) => ({ ...n, degree: degrees[i] }));
+  const withSteps = (notes, steps) => notes.map((n, i) => ({ ...n, step: steps[i] }));
+
+  function soundingNotes(cell) {
+    const notes = [];
+    cell.forEach((s, step) => { if (s.note) notes.push({ step, degree: s.degree }); });
+    return notes;
+  }
+
+  // Ataques comunes / ataques de cualquiera de los dos
+  function rhythmOverlap(stepsA, stepsB) {
+    const shared = stepsA.filter(s => stepsB.includes(s)).length;
+    return shared / (stepsA.length + stepsB.length - shared);
+  }
+
+  // Parte de la secuencia de intervalos que sobrevive en orden (subsecuencia
+  // común más larga), leída tal cual, en espejo o al revés
+  function profileMatch(notesA, notesB) {
+    const a = intervalsOf(notesA);
+    const b = intervalsOf(notesB);
+    const common = other => {
+      let row = new Array(other.length + 1).fill(0);
+      for (const x of a) {
+        const next = [0];
+        other.forEach((y, j) => next.push(x === y ? row[j] + 1 : Math.max(row[j + 1], next[j])));
+        row = next;
+      }
+      return row[other.length];
+    };
+    const mirrored = b.map(v => -v);
+    return Math.max(common(b), common(mirrored), common(mirrored.reverse())) / Math.max(a.length, b.length);
+  }
+
+  function keepsTheme(motherNotes, notes) {
+    return rhythmOverlap(stepsOf(motherNotes), stepsOf(notes)) >= THEME_MATCH ||
+      profileMatch(motherNotes, notes) >= THEME_MATCH;
+  }
+
+  // Coloca una línea por transporte: entre los desplazamientos en que cabe
+  // entera en [-7, 7] (recortarla aplastaría el perfil), uno cercano al centro
+  // pedido y, si puede ser, con la última nota en un grado de reposo
+  function settle(degrees, center, exclude) {
+    const lo = Math.min(...degrees);
+    const hi = Math.max(...degrees);
+    const last = degrees[degrees.length - 1];
+    let best = null;
+    let bestCost = Infinity;
+    for (let offset = -7 - lo; offset <= 7 - hi; offset++) {
+      if (offset === exclude) continue;
+      const cost = 0.6 * Math.abs(mean(degrees) + offset - center) + (isStable(last + offset) ? 0 : 2) + Math.random() * 1.5;
+      if (cost < bestCost) { best = offset; bestCost = cost; }
+    }
+    return best === null ? null : degrees.map(d => d + best);
+  }
+
+  const noteValues = (steps, end) => steps.map((s, i) => (i + 1 < steps.length ? steps[i + 1] : end) - s);
+
+  function stepsFromValues(start, values) {
+    let pos = start;
+    return values.map(v => { pos += v; return pos - v; });
+  }
+
+  // Aplica varias operaciones seguidas; null si alguna no cabe
+  const chain = (...ops) => theme => ops.reduce((notes, op) => notes && op({ ...theme, notes }), theme.notes);
+
+  // Cercana: la melodía entera a otra altura
+  function transposeTheme({ notes, center }) {
+    const degrees = settle(degreesOf(notes), center, 0);
+    return degrees && withDegrees(notes, degrees);
+  }
+
+  // Cercana: notas de paso o bordaduras en algunos huecos largos
+  function ornamentTheme({ notes }) {
+    const top = Math.max(...degreesOf(notes));
+    const gaps = shuffle([...notes.keys()].slice(0, -1).filter(i => notes[i + 1].step - notes[i].step >= 3));
+    const added = [];
+    for (const i of gaps.slice(0, Math.max(1, Math.round(notes.length / 5)))) {
+      const [a, b] = [notes[i], notes[i + 1]];
+      const gap = b.step - a.step;
+      const move = b.degree - a.degree;
+      const dir = Math.sign(move) || 1;
+      const options = (Math.abs(move) >= 2 ? [a.degree + dir * (Math.abs(move) >> 1)] : [a.degree - dir, b.degree + dir])
+        .filter(d => d >= -7 && d < top);
+      if (options.length) added.push({ step: a.step + (gap === 3 ? 2 : gap >> 1), degree: pickRandom(options) });
+    }
+    return added.length ? notes.concat(added).sort((a, b) => a.step - b.step) : null;
+  }
+
+  // Cercana: solo el esqueleto, sin algunas notas a contratiempo (las que al
+  // faltar no dejan un salto)
+  function thinTheme({ notes, plan }) {
+    const weak = notes.filter((n, i) => i > 0 && i < notes.length - 1 && n.step % 4 !== 0 && n.step !== plan.peak &&
+      Math.abs(notes[i + 1].degree - notes[i - 1].degree) < MAX_VARIATION_LEAP);
+    const dropped = shuffle(weak).slice(0, Math.max(1, Math.round(notes.length / 4)));
+    return dropped.length ? notes.filter(n => !dropped.includes(n)) : null;
+  }
+
+  // Cercana: mismo ritmo y otra cadencia; la línea se reconduce desde la cola
+  function closeTheme({ notes }) {
+    const count = Math.max(2, Math.floor(notes.length * 0.35));
+    const from = notes.length - count;
+    if (from < 1) return null;
+    const last = notes[notes.length - 1].degree;
+    const top = Math.max(...degreesOf(notes));
+    const final = pickRandom([0, 2, 4, -3].filter(d => d !== last && d < top));
+    const tail = notes.map((n, i) => {
+      if (i < from) return { ...n, cost: d => (d === n.degree ? 0 : Infinity) };
+      if (i === notes.length - 1) return { ...n, cost: d => (d === final ? 0 : Infinity) };
+      const target = n.degree + (final - last) * (i - from + 1) / count + (Math.random() - 0.5) * 2;
+      return { ...n, cost: d => (d < top ? CURVE_PULL * (d - target) ** 2 : Infinity) };
+    });
+    return withDegrees(notes, conductLine(tail, 0));
+  }
+
+  // Cercana: la misma melodía entra antes o después, por tiempos enteros
+  function canonTheme({ notes, length }) {
+    const shifts = shuffle(Array.from({ length: length / 4 - 1 }, (_, k) => 4 * (k + 1)));
+    return firstMoved(notes, shifts.map(shift => notes
+      .map(n => ({ ...n, step: (n.step + shift) % length }))
+      .sort((a, b) => a.step - b.step)));
+  }
+
+  // La primera de las opciones que de verdad cambia el ritmo de las notas
+  function firstMoved(notes, options) {
+    return options.find(o => rhythmOverlap(stepsOf(notes), stepsOf(o)) <= MOVED_RHYTHM) || null;
+  }
+
+  // Cercana: la misma entrada desplazada, a otra altura (respuesta de fuga)
+  const answerTheme = chain(transposeTheme, canonTheme);
+
+  // Media: espejo de las alturas
+  function invertTheme({ notes, center }) {
+    const degrees = settle(degreesOf(notes).map(d => -d), center);
+    return degrees && withDegrees(notes, degrees);
+  }
+
+  // Media: mismo ritmo con otro contorno. El motivo toma alturas nuevas y sus
+  // repeticiones lo imitan, como en la madre
+  function recontourTheme({ notes, plan, length, contour, pool }) {
+    const others = pool.filter(n => n !== contour);
+    const name = pickRandom(others.length ? others : pool);
+    const curve = normalizeContour(CONTOURS[name](length));
+    const redrawn = notes.map(({ step }) => {
+      const segment = plan.segments.findIndex(seg => step < seg.start + seg.length);
+      const { start, role, thematic } = plan.segments[segment];
+      const ref = thematic && role !== 'fragment' ? plan.motif.onsets.indexOf(step - start) : -1;
+      return ref >= 0 ? { step, segment, ref, sign: 1 } : { step, segment };
+    });
+    aimAtCurve(redrawn, curve, pickWeighted(FINAL_DEGREES));
+    const { line } = pitchTheme(redrawn, plan.motif.onsets.length, pickPeak(redrawn, length), FINAL_DEGREES, curveLeapiness(curve));
+    const out = withDegrees(notes, line);
+    out.contour = name;
+    return out;
+  }
+
+  // Media: mismas alturas con los valores de cada segmento en otro orden (el
+  // mismo cambio en todos, para que el motivo siga siendo uno) o, si eso apenas
+  // mueve los ataques, con los de la célula entera; la última nota no se mueve
+  function rerhythmTheme({ notes, plan, length }) {
+    const orders = shuffle([
+      v => v.slice().reverse(),
+      v => v.slice(1).concat(v.slice(0, 1)),
+      v => v.slice(-1).concat(v.slice(0, -1))
+    ]);
+    const reorder = segments => orders.map(order => withSteps(notes, segments.flatMap(seg => {
+      const end = Math.min(seg.start + seg.length, plan.close);
+      const steps = stepsOf(notes).filter(s => s >= seg.start && s < end);
+      return steps.length ? stepsFromValues(steps[0], order(noteValues(steps, end))) : [];
+    }).concat(plan.close)));
+    return firstMoved(notes, reorder(plan.segments).concat(reorder([{ start: 0, length }])));
+  }
+
+  // Lejana: la melodía al revés, con sus valores también al revés (así los
+  // ataques siguen cayendo donde los valores se cierran, sobre el pulso)
+  function retrogradeTheme({ notes, length, center }) {
+    const degrees = settle(degreesOf(notes).reverse(), center);
+    const steps = stepsFromValues(0, noteValues(stepsOf(notes), length).reverse());
+    return degrees && withDegrees(withSteps(notes, steps), degrees);
+  }
+
+  // Lejana: el motivo al doble de duración ocupa también el segundo segmento
+  function augmentTheme({ notes, plan }) {
+    const size = plan.motif.length;
+    if (plan.segments.length < 3 || plan.segments[1].length !== size) return null;
+    return notes.filter(n => n.step < size).map(n => ({ ...n, step: 2 * n.step }))
+      .concat(notes.filter(n => n.step >= 2 * size));
+  }
+
+  // Lejana: desarrollo. Cada segmento salvo el cierre se rellena con la cabeza
+  // del motivo en secuencia, desde la altura en que empezaba
+  function developTheme({ notes, plan }) {
+    const half = plan.motif.length / 2;
+    const head = notes.filter(n => n.step < half);
+    if (half % 4 !== 0 || head.length < 2) return null;
+    const cadence = plan.segments[plan.segments.length - 1];
+    const dir = Math.random() < 0.5 ? 1 : -1;
+    const out = plan.segments.slice(0, -1).flatMap(seg => {
+      const first = notes.find(n => n.step >= seg.start);
+      return Array.from({ length: seg.length / half }, (_, k) => head.map(n => ({
+        step: seg.start + k * half + n.step,
+        degree: first.degree + dir * k + n.degree - head[0].degree
+      }))).flat();
+    });
+    return out.concat(notes.filter(n => n.step >= cadence.start));
+  }
+
+  // `moves`: cambia dónde caen los ataques (ver MOVE_CHANCE)
+  const THEME_OPERATIONS = [
+    { name: 'transpose', distance: 1, apply: transposeTheme },
+    { name: 'ornament', distance: 1, apply: ornamentTheme },
+    { name: 'thin', distance: 1, apply: thinTheme },
+    { name: 'close', distance: 1, apply: closeTheme },
+    { name: 'canon', distance: 1, moves: true, apply: canonTheme },
+    { name: 'answer', distance: 1, moves: true, apply: answerTheme },
+    { name: 'invert', distance: 2, apply: invertTheme },
+    { name: 'recontour', distance: 2, apply: recontourTheme },
+    { name: 'rerhythm', distance: 2, moves: true, apply: rerhythmTheme },
+    { name: 'invertedCanon', distance: 2, moves: true, apply: chain(invertTheme, canonTheme) },
+    { name: 'develop', distance: 3, apply: developTheme },
+    { name: 'retrograde', distance: 3, moves: true, apply: retrogradeTheme },
+    { name: 'invertedRerhythm', distance: 3, moves: true, apply: chain(invertTheme, rerhythmTheme) },
+    { name: 'augment', distance: 3, moves: true, apply: augmentTheme }
+  ];
+
+  const signature = notes => notes.map(n => n.step + ':' + n.degree).join();
+  const largestLeap = notes => Math.max(...intervalsOf(notes).map(Math.abs));
+
+  function isUsable(theme, notes, taken) {
+    return notes.length >= minNotes(theme.length) &&
+      notes.every(n => n.degree >= -7 && n.degree <= 7) &&
+      !taken.has(signature(notes)) &&
+      largestLeap(notes) <= Math.max(MAX_VARIATION_LEAP, largestLeap(theme.notes)) &&
+      keepsTheme(theme.notes, notes);
+  }
+
+  // Los pasos conservan la dinámica y la articulación que la madre tiene en ese
+  // punto de la célula (acento métrico y ondas de fraseo)
+  function renderVariation(motherCell, notes, op) {
+    const line = degreesOf(notes);
+    let k = -1;
+    const cell = motherCell.map((s, i) => {
+      const note = k + 1 < notes.length && notes[k + 1].step === i;
+      if (note) k++;
+      return {
+        ...s,
+        note,
+        degree: degreeBetween(notes, line, k, i),
+        sustain: k === notes.length - 1 ? Math.max(CLOSE_SUSTAIN, s.sustain) : s.sustain
+      };
+    });
+    cell.contour = notes.contour || motherCell.contour;
+    cell.distance = op.distance;
+    cell.operation = op.name;
+    return cell;
+  }
+
+  // Variaciones de cercanas a lejanas, todas distintas. Dentro de cada nivel
+  // van antes las operaciones menos usadas y, a igual uso, manda MOVE_CHANCE
+  function generateThemeVariations(motherCell, count, pool) {
+    const notes = soundingNotes(motherCell);
+    const theme = { notes, plan: motherCell.plan, length: motherCell.length, center: mean(degreesOf(notes)), contour: motherCell.contour, pool };
+    const taken = new Set([signature(notes)]);
+    const rhythms = [stepsOf(notes)];
+    const uses = {};
+    const vary = distance => {
+      const wantsMove = Math.random() < MOVE_CHANCE[distance];
+      const order = shuffle(THEME_OPERATIONS)
+        .sort((a, b) => (uses[a.name] || 0) - (uses[b.name] || 0) || (!!b.moves - !!a.moves) * (wantsMove ? 1 : -1))
+        .sort((a, b) => (b.distance === distance) - (a.distance === distance));
+      for (const op of order) {
+        let varied = null;
+        let least = Infinity;
+        for (let attempt = 0; attempt < OPERATION_ATTEMPTS; attempt++) {
+          const candidate = op.apply(theme);
+          if (!candidate || !isUsable(theme, candidate, taken)) continue;
+          const shared = mean(rhythms.map(r => rhythmOverlap(r, stepsOf(candidate))));
+          if (shared < least) { varied = candidate; least = shared; }
+        }
+        if (varied) return { op, varied };
+      }
+      // sin nada utilizable (madre bajo la densidad mínima): otro contorno
+      return { op: THEME_OPERATIONS.find(op => op.name === 'recontour'), varied: recontourTheme(theme) };
+    };
+    const distances = Array.from({ length: count }, (_, i) => DISTANCE_CYCLE[i % DISTANCE_CYCLE.length]);
+    return shuffle(distances).map(distance => {
+      const { op, varied } = vary(distance);
+      taken.add(signature(varied));
+      rhythms.push(stepsOf(varied));
+      uses[op.name] = (uses[op.name] || 0) + 1;
+      return renderVariation(motherCell, varied, op);
+    }).sort((a, b) => a.distance - b.distance);
+  }
+
+  // motifs[0] es siempre la célula madre, seguida de 2 a 4 variaciones. Manda
+  // la madre: la temática se varía por su estructura (cell.plan) y la libre,
+  // con generateVariation
   function generateMotifs(motherCell, variationCount, contourChoice) {
     const variations = variationCount || (2 + Math.floor(Math.random() * 3));
+    if (motherCell.plan) {
+      return [motherCell, ...generateThemeVariations(motherCell, variations, resolveContourPool(contourChoice))];
+    }
     const motifs = [motherCell];
     for (let m = 0; m < variations; m++) {
       motifs.push(withEnoughNotes(() => generateVariation(motherCell, contourChoice)));
@@ -1575,6 +2287,8 @@ const Generator = (() => {
     FORMS,
     CONTOUR_NAMES,
     pickRandom,
+    shuffle,
+    MELODIES,
     generateMotherCell,
     generateModifierMask,
     generateVariation,

@@ -223,7 +223,7 @@ const App = (() => {
     v: 1,
     ui: {
       tempo: 96, numTracks: 6, duration: 8, preset: 'random', scale: 'random', contours: [],
-      key: 'random', formChoice: 'random', modulation: 'real', pad: 'random', drums: 'random', autogen: true, autorestart: true, kiosk: false,
+      key: 'random', formChoice: 'random', melody: 'thematic', modulation: 'real', pad: 'random', drums: 'random', autogen: true, autorestart: true, kiosk: false,
       view: 'mobius',
       tracksRandom: true, tracksRange: [4, 7],
       durationRandom: true, durationRange: [2, 4],
@@ -293,6 +293,8 @@ const App = (() => {
     setControl('select-scale', ui.scale, 'change');
     setControl('select-key', ui.key, 'change');
     setControl('select-form', ui.formChoice, 'change');
+    // Ajustes guardados antes del selector no lo traen: queda «Temática» (HTML)
+    if (ui.melody) setControl('select-melody', ui.melody, 'change');
     // Ajustes guardados antes del selector no lo traen: queda «Real» (HTML)
     setControl('select-modulation', ui.modulation, 'change');
     // Ajustes guardados antes del selector no lo traen: queda «Aleatoria» (HTML)
@@ -464,6 +466,8 @@ const App = (() => {
       // 'random' o semitonos 0-11; se resuelve al generar (Generator.resolveKey)
       key: (v => (v === 'random' ? v : parseInt(v)))(document.getElementById('select-key').value),
       formChoice: document.getElementById('select-form').value,
+      // 'thematic' o 'free' (Generator.MELODIES); rige desde la próxima generación
+      melody: document.getElementById('select-melody').value,
       // 'real', 'soft', 'none' (Generator.MODULATIONS) o 'random'; rige desde la
       // próxima generación
       modulation: document.getElementById('select-modulation').value,
@@ -769,7 +773,7 @@ const App = (() => {
     const plan = Composer.planDuration(formParts, minutes * bpm * 4);
     const cellLength = plan.cellLength;
 
-    const motherCell = Generator.generateMotherCell(cellLength, ui.contours);
+    const motherCell = Generator.generateMotherCell(cellLength, ui.contours, ui.melody);
     // al menos tantas variaciones como pistas para que nunca falte material distinto
     const motifs = Generator.generateMotifs(motherCell, Math.max(4, numTracks), ui.contours);
 

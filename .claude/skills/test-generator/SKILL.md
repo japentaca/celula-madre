@@ -40,8 +40,9 @@ Notas:
 ## Invariantes a verificar según lo tocado
 
 **Células y contornos** (recorrer todos los `Generator.CELL_LENGTHS` × todos los
-`Generator.CONTOUR_NAMES`, vía `generateMotherCell(len, nombre)`):
-- `cell.length === len` y `cell.contour` guardado.
+`Generator.CONTOUR_NAMES` × `Generator.MELODIES`, vía
+`generateMotherCell(len, nombre, melodía)`; sin el último, `'thematic'`):
+- `cell.length === len`, `cell.contour` y `cell.melody` guardados.
 - Cada paso: `degree` entero en [-7, 7], `velocity` en [0.15, 1], `note` booleano,
   `sustain` continuo en [0.25, 1] (onda lenta de legato: media ~0.8, piso de los
   tramos picados ~0.4–0.7, y rachas de pasos contiguos ligados, no ruido por
@@ -52,11 +53,28 @@ Notas:
 - Huecos entre ataques variados: fracción de huecos de 1 paso < 0.55 y de
   huecos ≥3 pasos > 0.25 (el ritmo por `NOTE_VALUES` debe producir valores
   largos, no solo semicorcheas).
+- Temática: `cell.plan.segments` contiguos y cubriendo la célula; `plan.motif`
+  suena literal en el primer segmento; `plan.peak` y `plan.close` son ataques,
+  `close` el último; punto alto único (100 %). Métricas en largos 16/32/64 (entre
+  paréntesis, libre): saltos ≥ 4 grados ~10/8/6 % (38/25/18), grado conjunto
+  ~45/55/60 % (19/26/30), saltos seguidos de movimiento contrario de ≤ 2 grados
+  ~70–80 % (~20), último grado en {0, 2, 4} ~85 % (~24), densidad
+  ~0.35/0.32/0.28 (~0.27), ritmo del motivo repetido en otro segmento
+  ~78/94/100 %, correlación entre línea y curva ~0.8.
 
 **Variaciones**: `generateMotifs(madre, n)` devuelve `n+1` motivos, `motifs[0]`
 es la madre, todos del mismo largo y con grados en rango. Toda variación lleva
-`cell.contour` válido (∈ `CONTOUR_NAMES`); una fracción (~40%, `recontour`) lo
-tiene distinto al de la madre.
+`cell.contour` válido (∈ `CONTOUR_NAMES`).
+- Madre libre: ~40 % con contorno distinto al de la madre; sin `distance`.
+- Madre temática: `distance` ∈ {1, 2, 3} en orden creciente y `operation`;
+  ningún motivo repetido (mismos ataques y grados). Ritmo = Jaccard de ataques
+  con la madre; perfil = subsecuencia común más larga de intervalos (tal cual,
+  invertida o retrógrada) / la secuencia más larga: ninguna variación con ambos
+  < 0.6. Por lejanía 1/2/3, ritmo ~0.67/0.57/0.43 y perfil literal (sin espejo
+  ni retrógrado) ~0.77/0.58/0.40. Saltos ≥ 4 grados como en la madre (±2 puntos).
+- En piezas temáticas: lejanas ~27 % del tiempo de bloque en la letra del
+  clímax y < 3 % en el resto, nunca en la recapitulación; madre ~18 %; Jaccard
+  de ataques audibles entre pistas por ventana de célula ~0.42 (libre ~0.27).
 
 **Composición** (`Composer.compose` con opts completos: `numTracks`, `motifs`,
 `formParts`, `cellLength`, `scale`, `key` y `modulation` — recorrer los tres
