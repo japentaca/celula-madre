@@ -161,41 +161,43 @@ const AudioEngine = (() => {
   // motores del editor de sintes ni entran en PRESETS: solo los elige la pista
   // de percusión (DRUM_KITS). Cada voz: parámetros de su sinte, `level` (dB)
   // y, en las de membrana, `freq` (Hz) y `dur` (s). Las de ruido pasan por un
-  // filtro propio. volume: compensación del kit entero (dB)
+  // filtro propio, que se come casi toda la energía del hi-hat: su `level` no es
+  // comparable al de las demás. volume: compensación del kit entero (dB)
   const KITS = {
     Kit808: { label: 'Kit electrónico', volume: -4,
-      kick: { freq: 48, dur: 0.5, level: 0,
+      kick: { freq: 48, dur: 0.5, level: -5,
         synth: { pitchDecay: 0.05, octaves: 5, oscillator: { type: 'sine' }, envelope: { attack: 0.001, decay: 0.5, sustain: 0, release: 0.1 } } },
       snare: { level: -9, decay: 0.16, filter: { type: 'highpass', frequency: 1500, Q: 0.7 },
         body: { freq: 190, dur: 0.1, level: -8,
           synth: { pitchDecay: 0.02, octaves: 1.5, oscillator: { type: 'sine' }, envelope: { attack: 0.001, decay: 0.1, sustain: 0, release: 0.05 } } } },
-      hat: { level: -15, closed: 0.035, open: 0.28, filter: { type: 'highpass', frequency: 8000, Q: 0.7 } },
+      hat: { level: -3, closed: 0.035, open: 0.28, filter: { type: 'highpass', frequency: 8000, Q: 0.7 } },
       crash: { level: -17, decay: 1.4, filter: { type: 'highpass', frequency: 5000, Q: 0.5 } },
       tom: { freqs: [180, 130, 95], dur: 0.3, level: -3,
         synth: { pitchDecay: 0.06, octaves: 2.5, oscillator: { type: 'sine' }, envelope: { attack: 0.001, decay: 0.3, sustain: 0, release: 0.1 } } } },
     KitAcoustic: { label: 'Kit acústico', volume: -4,
-      kick: { freq: 60, dur: 0.25, level: 0,
+      kick: { freq: 60, dur: 0.25, level: -5,
         synth: { pitchDecay: 0.02, octaves: 3.5, oscillator: { type: 'sine' }, envelope: { attack: 0.001, decay: 0.25, sustain: 0, release: 0.08 } } },
       snare: { level: -8, decay: 0.2, filter: { type: 'bandpass', frequency: 2500, Q: 0.6 },
         body: { freq: 210, dur: 0.12, level: -6,
           synth: { pitchDecay: 0.015, octaves: 1.2, oscillator: { type: 'triangle' }, envelope: { attack: 0.001, decay: 0.12, sustain: 0, release: 0.05 } } } },
-      hat: { level: -14, closed: 0.05, open: 0.35, filter: { type: 'highpass', frequency: 6500, Q: 0.7 } },
+      hat: { level: -4, closed: 0.05, open: 0.35, filter: { type: 'highpass', frequency: 6500, Q: 0.7 } },
       crash: { level: -16, decay: 1.8, filter: { type: 'highpass', frequency: 3500, Q: 0.5 } },
       tom: { freqs: [200, 150, 110], dur: 0.35, level: -3,
         synth: { pitchDecay: 0.04, octaves: 1.5, oscillator: { type: 'sine' }, envelope: { attack: 0.001, decay: 0.35, sustain: 0, release: 0.1 } } } },
     // Percusión de mano: tambor grave, golpe seco con cuerpo, shaker y congas
     KitHand: { label: 'Percusión de mano', volume: -3,
-      kick: { freq: 85, dur: 0.22, level: 0,
+      kick: { freq: 85, dur: 0.22, level: -5,
         synth: { pitchDecay: 0.015, octaves: 1.5, oscillator: { type: 'sine' }, envelope: { attack: 0.001, decay: 0.22, sustain: 0, release: 0.08 } } },
       snare: { level: -14, decay: 0.05, filter: { type: 'bandpass', frequency: 1800, Q: 2 },
         body: { freq: 330, dur: 0.09, level: -4,
           synth: { pitchDecay: 0.008, octaves: 1, oscillator: { type: 'sine' }, envelope: { attack: 0.001, decay: 0.09, sustain: 0, release: 0.04 } } } },
-      hat: { level: -16, attack: 0.008, closed: 0.045, open: 0.12, filter: { type: 'highpass', frequency: 5000, Q: 0.7 } },
+      hat: { level: -7, attack: 0.008, closed: 0.045, open: 0.12, filter: { type: 'highpass', frequency: 5000, Q: 0.7 } },
       crash: { level: -20, attack: 0.02, decay: 0.5, filter: { type: 'highpass', frequency: 6000, Q: 0.5 } },
       tom: { freqs: [392, 294, 220], dur: 0.2, level: -4,
         synth: { pitchDecay: 0.01, octaves: 1, oscillator: { type: 'sine' }, envelope: { attack: 0.001, decay: 0.2, sustain: 0, release: 0.08 } } } }
   };
   const DRUM_KITS = Object.keys(KITS);
+  const HAT_OPEN_GAIN = 0.65;
 
   // Kit: varias voces de Tone tras un único nodo de salida, con la interfaz
   // que el resto del motor espera de un sinte (volume, connect, disconnect,
@@ -242,7 +244,8 @@ const AudioEngine = (() => {
         // caída se fija por golpe (rige desde el siguiente disparo)
         const decay = midi === 46 ? kit.hat.open : kit.hat.closed;
         hat.envelope.decay = decay;
-        hat.triggerAttackRelease(decay, time, velocity);
+        // el abierto suena más por durar más: se atenúa para igualarlo al cerrado
+        hat.triggerAttackRelease(decay, time, midi === 46 ? velocity * HAT_OPEN_GAIN : velocity);
       } else if (midi === 49) {
         crash.triggerAttackRelease(kit.crash.decay, time, velocity);
       } else if (toms[midi] !== undefined) {
