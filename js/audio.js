@@ -1,16 +1,36 @@
 const AudioEngine = (() => {
   // Contexto propio antes de crear ningún nodo. Con el 'interactive' por
   // defecto el navegador usa el buffer de salida más chico (~10 ms en
-  // Windows): el hilo de audio tiene que entregar cada bloque a tiempo y
-  // cualquier pico (GC, el render 3D, disponer pistas) lo hace llegar tarde y
-  // se oye un corte aunque la CPU total esté holgada. 'playback' agranda el
-  // buffer; aquí nada necesita respuesta instantánea (todo se programa por
-  // adelantado) y midi.js descuenta outputLatency + baseLatency, así que el
-  // MIDI sigue alineado. lookAhead algo mayor que los 100 ms de Tone para que
-  // un frame lento del hilo principal no deje notas sin programar
+  // Windows) y cualquier pico del hilo de audio se oye como un corte;
+  // 'playback' solo lo sube a 20 ms, así que se pide en segundos. 40 ms: con
+  // una pieza densa pasa de ~140 cortes en 12 s a 0–2, igual que con 60, y con
+  // más buffer getOutputTimestamp (reloj de midi.js) da muchas lecturas malas.
+  // Aquí nada necesita respuesta instantánea (todo se programa por adelantado)
+  // y midi.js descuenta la latencia. lookAhead tiene que cubrir de sobra un buffer
+  // (currentTime avanza a saltos de ese tamaño) más el intervalo del reloj de
+  // Tone (50 ms) y un frame lento del hilo principal.
+  // OJO: Tone.Transport, Tone.Draw y Tone.context quedan atados al contexto con
+  // que cargó la librería, no a este: usar siempre Tone.getTransport(),
+  // Tone.getDraw() y Tone.getContext(). Mezclarlos deja el reloj en un
+  // AudioContext y los sintes en otro, con horas distintas. El true descarta
+  // el contexto original, que si no seguía abierto procesando en vacío
   try {
-    Tone.setContext(new Tone.Context({ latencyHint: 'playback', lookAhead: 0.15 }));
+    Tone.setContext(new Tone.Context({ latencyHint: 0.04, lookAhead: 0.2 }), true);
   } catch (e) { /* se queda el contexto por defecto */ }
+
+  function nativeContext() {
+    const raw = Tone.getContext().rawContext;
+    return raw && (raw._nativeAudioContext || raw._nativeContext);
+  }
+
+  // Segundos entre la hora de un evento en el contexto y el momento en que se
+  // oye: lo que hay que atrasar el cursor para que vaya con el sonido. Con el
+  // audio local apagado manda el MIDI, que sale a la hora del contexto
+  function visualDelay() {
+    if (!enabled) return 0;
+    const native = nativeContext();
+    return (native && native.outputLatency) || 0;
+  }
 
   let masterGain = null;
   let limiter = null;
@@ -320,6 +340,43 @@ const AudioEngine = (() => {
     ret.gain.gain.rampTo(st.muted ? 0 : st.level, MUTE_RAMP);
   }
 
+  // Impulsional de la reverb: la misma de Tone.Reverb (ruido blanco con caída
+  // exponencial, estéreo) pero cortada donde ya bajó 80 dB. La de Tone ocupa
+  // todo el decay aunque su constante de tiempo sea mucho menor (0,42 s para
+  // un decay de 8,3): más de la mitad de la convolución, el nodo más caro del
+  // grafo, se iba en una cola inaudible. La ganancia es la que daría la
+  // normalización del ConvolverNode a la impulsional entera, que depende del
+  // largo: por eso se calcula aquí con normalize: false
+  const REVERB_PREDELAY = 0.01;
+  const REVERB_FLOOR = Math.log(1e4); // 80 dB, en constantes de tiempo
+
+  function updateImpulse() {
+    const rate = Tone.getContext().sampleRate;
+    const tau = Math.log(reverbDecay + 1) / Math.log(200);
+    const fullLength = Math.ceil((reverbDecay + REVERB_PREDELAY) * rate);
+    const start = Math.round(REVERB_PREDELAY * rate);
+    const length = Math.min(fullLength, start + Math.ceil(tau * REVERB_FLOOR * rate));
+    const buffer = Tone.getContext().createBuffer(2, length, rate);
+    const step = Math.exp(-1 / (tau * rate));
+    const fade = Math.round(0.05 * rate); // sin escalón en el corte
+    let energy = 0;
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buffer.getChannelData(ch);
+      let env = 1;
+      for (let i = start; i < length; i++) {
+        data[i] = (Math.random() * 2 - 1) * env * Math.min(1, (length - i) / fade);
+        energy += data[i] * data[i];
+        env *= step;
+      }
+    }
+    const scale = 0.00125 * (44100 / rate) / Math.sqrt(energy / (2 * fullLength));
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buffer.getChannelData(ch);
+      for (let i = start; i < length; i++) data[i] *= scale;
+    }
+    reverb.buffer = new Tone.ToneAudioBuffer(buffer);
+  }
+
   function ensureGraph() {
     if (masterGain) return;
     // Limitador al final de la cadena: con varias pistas sumándose (sobre todo
@@ -329,8 +386,8 @@ const AudioEngine = (() => {
     // Medidor tras el limitador: lo que sale de verdad
     masterMeter = makeMeter();
     limiter.connect(masterMeter);
-    reverb = new Tone.Reverb({ decay: reverbDecay, wet: 1 });
-    reverb.generate();
+    reverb = new Tone.Convolver({ normalize: false });
+    updateImpulse();
     delay = new Tone.PingPongDelay({ delayTime, feedback: delayFeedback, wet: 1 });
     returns = [reverb, delay].map((bus, aux) => {
       const st = returnState[aux];
@@ -357,7 +414,7 @@ const AudioEngine = (() => {
   // (salvo políticas de autoplay permisivas, p. ej. un kiosco con
   // --autoplay-policy=no-user-gesture-required)
   function isRunning() {
-    return Tone.context.state === 'running';
+    return Tone.getContext().state === 'running';
   }
 
   // preset: nombre de fábrica o definición { base, params, chain } (preset de
@@ -684,7 +741,7 @@ const AudioEngine = (() => {
   }
 
   function setTempo(bpm) {
-    Tone.Transport.bpm.value = bpm;
+    Tone.getTransport().bpm.value = bpm;
     // Rampa corta: cambiar la línea de retardo de golpe produce un click
     if (delay) delay.delayTime.rampTo(Tone.Time(delayTime).toSeconds(), 0.1);
   }
@@ -701,14 +758,12 @@ const AudioEngine = (() => {
     if (delay) delay.feedback.rampTo(delayFeedback, 0.1);
   }
 
-  // Cambiar el decay obliga a re-renderizar la respuesta impulsional (asíncrono);
-  // el que llama debe espaciar las llamadas (debounce), no es gratis como un gain
+  // Cambiar el decay rehace la respuesta impulsional; el que llama debe espaciar
+  // las llamadas (debounce), no es gratis como un gain
   function setReverbDecay(seconds) {
+    if (seconds === reverbDecay) return;
     reverbDecay = seconds;
-    if (reverb) {
-      reverb.decay = seconds;
-      reverb.generate();
-    }
+    if (reverb) updateImpulse();
   }
 
   function setMasterVolume(vol) {
@@ -753,6 +808,7 @@ const AudioEngine = (() => {
   return {
     init,
     isRunning,
+    visualDelay,
     setupTracks,
     setTrackPreset,
     setTrackSynthParams,

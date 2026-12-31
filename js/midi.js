@@ -19,7 +19,7 @@ const MidiEngine = (() => {
   const CLOCKS_PER_QUARTER = 24;
   // Margen con que el reloj en reposo encola ticks por delante (ms): cubre el
   // periodo del ticker de Tone (~30 ms) y queda por debajo de su lookAhead
-  // (150 ms, audio.js), así ningún tick en reposo cae después del start de la pieza
+  // (200 ms, audio.js), así ningún tick en reposo cae después del start de la pieza
   const IDLE_LOOKAHEAD_MS = 80;
   let clockEnabled = true;
   let clockRunning = false;    // el Transport suena (entre startClock y stopClock)
@@ -28,7 +28,7 @@ const MidiEngine = (() => {
   let clockStartStep = 0;      // paso de la pieza en que arrancó el Transport
   let clockSent = false;       // la salida actual recibió start/continue sin stop
   let lastTickAt = 0;          // timestamp (performance.now) del último 0xF8
-  let idleId = null;           // intervalo del reloj en reposo (Tone.context)
+  let idleId = null;           // intervalo del reloj en reposo (Tone.getContext())
   let nextIdleTickAt = 0;
   // Timestamp del último start/continue: las notas del mismo instante salen
   // 1 ms después; con el mismo timestamp el receptor puede ver la nota antes
@@ -103,6 +103,13 @@ const MidiEngine = (() => {
   // de ~55 ms (el audio web se silencia con salida MIDI: no hay que alinearlo)
   const OFFSET_TAU_MS = 4000;
   const OFFSET_RESET_MS = 50;
+  // El mismo contexto lleva los sintes, y con el hilo de audio cargado una de
+  // cada tantas lecturas sale corrida decenas de ms: antes de suavizar se toma
+  // la mediana de las últimas, y un salto solo cuenta si lo confirman varias
+  const OFFSET_WINDOW = 64;
+  const OFFSET_CONFIRM = 5;
+  const OFFSET_HOLD_MS = 1000; // vigencia de las lecturas guardadas
+  let recentSamples = [];
   let perfOffset = null;
   let offsetSamples = 0;
   let lastOffsetAt = 0;
@@ -114,7 +121,7 @@ const MidiEngine = (() => {
   let lastStamp = 0;
 
   function nativeContext() {
-    const raw = Tone.context.rawContext;
+    const raw = Tone.getContext().rawContext;
     return raw && (raw._nativeAudioContext || raw._nativeContext);
   }
 
@@ -122,6 +129,10 @@ const MidiEngine = (() => {
     const native = nativeContext();
     if (native && native.getOutputTimestamp) {
       const ts = native.getOutputTimestamp();
+      // Lo que suena va siempre por detrás de lo ya procesado: con el hilo de
+      // audio cargado Chrome devuelve a veces contextTime recortado a
+      // currentTime, con un performanceTime que no le corresponde
+      if (ts.contextTime >= native.currentTime) return null;
       if (ts.contextTime > 0 && ts.performanceTime > 0) return ts.performanceTime - ts.contextTime * 1000;
     }
     return null;
@@ -130,22 +141,29 @@ const MidiEngine = (() => {
   function toMidiTimestamp(time) {
     const now = performance.now();
     if (lastTime !== null && Math.abs(time - lastTime) < 1e-6) return Math.max(now, lastStamp);
-    const sample = offsetSample(now);
-    if (sample === null) {
-      perfOffset = null;
-      return Math.max(now, now + (time - Tone.context.currentTime) * 1000);
+    if (now - lastOffsetAt > OFFSET_HOLD_MS) recentSamples = [];
+    const reading = offsetSample(now);
+    if (reading === null && perfOffset === null) {
+      return Math.max(now, now + (time - Tone.getContext().currentTime) * 1000);
     }
-    if (perfOffset === null || Math.abs(sample - perfOffset) > OFFSET_RESET_MS) {
-      perfOffset = sample;
-      offsetSamples = 1;
-      const native = nativeContext();
-      outputLatencyMs = ((native.outputLatency || 0) + (native.baseLatency || 0)) * 1000;
-    } else {
-      offsetSamples++;
-      const alpha = Math.max(1 - Math.exp(-(now - lastOffsetAt) / OFFSET_TAU_MS), 1 / offsetSamples);
-      perfOffset += (sample - perfOffset) * alpha;
+    if (reading !== null) {
+      recentSamples.push(reading);
+      if (recentSamples.length > OFFSET_WINDOW) recentSamples.shift();
+      const sorted = recentSamples.slice().sort((a, b) => a - b);
+      const sample = sorted[sorted.length >> 1];
+      const jumped = perfOffset !== null && Math.abs(sample - perfOffset) > OFFSET_RESET_MS;
+      if (perfOffset === null || (jumped && recentSamples.length >= OFFSET_CONFIRM)) {
+        perfOffset = sample;
+        offsetSamples = 1;
+        const native = nativeContext();
+        outputLatencyMs = ((native.outputLatency || 0) + (native.baseLatency || 0)) * 1000;
+      } else if (!jumped) {
+        offsetSamples++;
+        const alpha = Math.max(1 - Math.exp(-(now - lastOffsetAt) / OFFSET_TAU_MS), 1 / offsetSamples);
+        perfOffset += (sample - perfOffset) * alpha;
+      }
+      lastOffsetAt = now;
     }
-    lastOffsetAt = now;
     lastTime = time;
     lastStamp = Math.max(now, perfOffset - outputLatencyMs + time * 1000);
     return lastStamp;
@@ -234,7 +252,7 @@ const MidiEngine = (() => {
 
   // Intervalo del reloj en ticks del Transport (PPQ 192 de Tone → 8i)
   function clockInterval() {
-    const ppq = Tone.Transport.PPQ;
+    const ppq = Tone.getTransport().PPQ;
     if (ppq % CLOCKS_PER_QUARTER !== 0) {
       console.warn(`Reloj MIDI: PPQ ${ppq} no es múltiplo de 24, el reloj se redondea`);
     }
@@ -256,8 +274,8 @@ const MidiEngine = (() => {
     if (clockPending === 'continue') {
       // La posición (en semicorcheas) solo cae exacta cada 6 ticks: se espera
       // a uno alineado para mandar song position + continue
-      const ticks = Tone.Transport.getTicksAtTime(time);
-      const sixteenth = Tone.Transport.PPQ / 4;
+      const ticks = Tone.getTransport().getTicksAtTime(time);
+      const sixteenth = Tone.getTransport().PPQ / 4;
       const offset = Math.round(ticks / sixteenth * CLOCKS_PER_QUARTER / 4);
       if (offset % (CLOCKS_PER_QUARTER / 4) !== 0) return;
       const position = Math.min(0x3FFF, clockStartStep + offset / (CLOCKS_PER_QUARTER / 4));
@@ -281,9 +299,9 @@ const MidiEngine = (() => {
   function updateClock() {
     const wanted = clockRunning && clockEnabled && !!output;
     if (wanted && clockEventId === null) {
-      clockEventId = Tone.Transport.scheduleRepeat(onClockTick, clockInterval(), 0);
+      clockEventId = Tone.getTransport().scheduleRepeat(onClockTick, clockInterval(), 0);
     } else if (!wanted && clockEventId !== null) {
-      Tone.Transport.clear(clockEventId);
+      Tone.getTransport().clear(clockEventId);
       clockEventId = null;
     }
     if (!clockEnabled || !output) stopIdleClock();
@@ -309,7 +327,7 @@ const MidiEngine = (() => {
     clockRunning = true;
     clockStartStep = Math.max(0, Math.floor(step || 0));
     clockPending = clockStartStep > 0 ? 'continue' : 'start';
-    if (clockEventId !== null) Tone.Transport.clear(clockEventId);
+    if (clockEventId !== null) Tone.getTransport().clear(clockEventId);
     clockEventId = null;
     updateClock();
     return alignedStart;
@@ -345,12 +363,12 @@ const MidiEngine = (() => {
     if (clockRunning || !clockEnabled || !output || idleId !== null) return;
     const now = performance.now();
     nextIdleTickAt = lastTickAt > now - 1000 ? lastTickAt + tickMs() : now;
-    idleId = Tone.context.setInterval(idleTick, 0.025);
+    idleId = Tone.getContext().setInterval(idleTick, 0.025);
     idleTick();
   }
 
   function tickMs() {
-    return 60000 / (Tone.Transport.bpm.value * CLOCKS_PER_QUARTER);
+    return 60000 / (Tone.getTransport().bpm.value * CLOCKS_PER_QUARTER);
   }
 
   function idleTick() {
@@ -364,7 +382,7 @@ const MidiEngine = (() => {
 
   function stopIdleClock() {
     if (idleId === null) return;
-    Tone.context.clearInterval(idleId);
+    Tone.getContext().clearInterval(idleId);
     idleId = null;
   }
 

@@ -709,7 +709,7 @@ const Composer = (() => {
     // Reanuda desde donde se pausó; tras el final (o tras rebobinar) parte de 0
     if (currentStep >= piece.totalSteps) currentStep = 0;
 
-    Tone.Transport.cancel();
+    Tone.getTransport().cancel();
     // Los niveles se reponen al reanudar y no al parar: al acabar la coda
     // aún pueden quedar releases largos que volverían de golpe
     AudioEngine.restoreTrackLevels();
@@ -718,7 +718,7 @@ const Composer = (() => {
     // Con el reloj MIDI en reposo devuelve un instante alineado a su rejilla
     const startAt = MidiEngine.startClock(currentStep);
     let fading = false;
-    repeatEventId = Tone.Transport.scheduleRepeat(time => {
+    repeatEventId = Tone.getTransport().scheduleRepeat(time => {
       const step = currentStep;
       const stepSeconds = Tone.Time(STEP).toSeconds();
       // Coda: el transporte sigue ENDING_TAIL_STEPS pasos sin notas nuevas
@@ -732,11 +732,11 @@ const Composer = (() => {
         }
         currentStep++;
         if (step < piece.totalSteps + ENDING_TAIL_STEPS) return;
-        Tone.Draw.schedule(() => {
+        Tone.getDraw().schedule(() => {
           if (!isPlaying) return;
           stop();
           if (onComplete) onComplete();
-        }, time);
+        }, time + AudioEngine.visualDelay());
         return;
       }
       // Un seek durante la coda vuelve a la pieza: niveles de vuelta
@@ -754,12 +754,12 @@ const Composer = (() => {
         AudioEngine.playNote(trackIndex, cell.midi, time, duration, velocity);
         MidiEngine.playNote(trackIndex, cell.midi, time, duration, velocity);
       }
-      Tone.Draw.schedule(() => {
+      Tone.getDraw().schedule(() => {
         if (isPlaying && onStep) onStep(step);
-      }, time);
+      }, time + AudioEngine.visualDelay());
     }, STEP);
 
-    Tone.Transport.start(startAt);
+    Tone.getTransport().start(startAt);
   }
 
   // Parada con memoria: en marcha pausa (conserva currentStep para que play
@@ -770,13 +770,13 @@ const Composer = (() => {
       return;
     }
     isPlaying = false;
-    Tone.Transport.stop();
+    Tone.getTransport().stop();
     if (repeatEventId !== null) {
-      Tone.Transport.clear(repeatEventId);
+      Tone.getTransport().clear(repeatEventId);
       repeatEventId = null;
     }
-    Tone.Transport.cancel();
-    Tone.Transport.position = 0;
+    Tone.getTransport().cancel();
+    Tone.getTransport().position = 0;
     MidiEngine.allNotesOff();
     MidiEngine.stopClock();
   }
